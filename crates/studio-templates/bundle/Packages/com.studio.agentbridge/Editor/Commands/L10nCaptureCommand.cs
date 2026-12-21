@@ -519,67 +519,23 @@ namespace Studio.AgentBridge
                 case "measure":
                 {
                     if (Time.frameCount < s_readyFrame) return;
-                    var elements = (JArray)job.State["elements"];
-                    int firstElement = elements.Count;
-                    int width = Screen.width, height = Screen.height;
-                    string res = width + "x" + height;
-                    var corners = new Vector3[4];
-                    foreach (Component c in TextComponents())
-                    {
-                        if (elements.Count >= L10nCaptureCommand.MaxElements) break;
-                        if (!(c is Behaviour be) || !be.isActiveAndEnabled) continue;
-                        string text = L10nCaptureCommand.Prop(c, "text") as string;
-                        if (string.IsNullOrEmpty(text)) continue;
-                        var rt = c.transform as RectTransform;
-                        if (rt == null) continue;
-                        Canvas canvas = c.GetComponentInParent<Canvas>();
-                        Camera cam = canvas != null && canvas.renderMode != RenderMode.ScreenSpaceOverlay ? canvas.worldCamera : null;
-                        rt.GetWorldCorners(corners);
-                        Vector2 a = RectTransformUtility.WorldToScreenPoint(cam, corners[0]);
-                        Vector2 b = RectTransformUtility.WorldToScreenPoint(cam, corners[2]);
-                        float sx = Mathf.Abs(b.x - a.x), sy = Mathf.Abs(b.y - a.y);
-                        float lw = Mathf.Max(1f, rt.rect.width), lh = Mathf.Max(1f, rt.rect.height);
-                        float kx = sx / lw, ky = sy / lh;
-                        bool isTmp = c.GetType().FullName != "UnityEngine.UI.Text";
-                        float pw = Convert.ToSingle(L10nCaptureCommand.Prop(c, "preferredWidth") ?? 0f);
-                        float ph = Convert.ToSingle(L10nCaptureCommand.Prop(c, "preferredHeight") ?? 0f);
-                        bool wrap = isTmp ? TmpWraps(c) : Equals(L10nCaptureCommand.Prop(c, "horizontalOverflow")?.ToString(), "Wrap");
-                        object font = L10nCaptureCommand.Prop(c, "font");
-                        bool overflowing = isTmp && L10nCaptureCommand.Prop(c, "isTextOverflowing") is bool ov && ov;
-                        string overflowMode = isTmp ? L10nCaptureCommand.Prop(c, "overflowMode")?.ToString() : null;
-                        var e = new JObject
-                        {
-                            ["screen"] = screen,
-                            ["locale"] = locale,
-                            ["resolution"] = res,
-                            ["element"] = c.GetType().Name + "#" + HierarchyPath(c.transform),
-                            ["text"] = text,
-                            ["rect"] = new JArray(Math.Round(Mathf.Min(a.x, b.x), 1), Math.Round(Screen.height - Mathf.Max(a.y, b.y), 1), Math.Round(sx, 1), Math.Round(sy, 1)),
-                            ["content"] = new JArray(Math.Round(sx, 1), Math.Round(sy, 1)),
-                            ["preferred"] = new JArray(Math.Round(pw * kx, 1), Math.Round(ph * ky, 1)),
-                            ["wrap"] = wrap,
-                            ["elided"] = overflowing && overflowMode == "Ellipsis",
-                            ["font"] = font is UnityEngine.Object fo && fo != null ? fo.name : "",
-                            ["missing"] = L10nCaptureCommand.MissingGlyphs(font, text),
-                        };
-                        if (isTmp) e["rtlSupport"] = L10nCaptureCommand.Prop(c, "isRightToLeftText") is bool rtl && rtl;
-                        if (s_sceneSources != null && s_sceneSources.TryGetValue(c, out string src)) e["sourceText"] = src;
-                        elements.Add(e);
-                    }
 #if UNITY_6000_0_OR_NEWER
-                    s_sceneCapture = new SceneCapture(width, height, firstElement, EditorApplication.timeSinceStartup + 5);
+                    s_sceneCapture = new SceneCapture(EditorApplication.timeSinceStartup + 5);
                     s_stage = "capture";
-                    CaptureSceneAtEndOfFrame(s_sceneCapture);
+                    CaptureSceneAtEndOfFrame(s_sceneCapture, job, screen, locale);
+                    return;
 #else
+                    MeasureScene(job, screen, locale, Screen.width, Screen.height);
                     throw new CliException("Final Game frame capture requires Unity 6 or newer. Text measurements are available.");
 #endif
-                    return;
                 }
 #if UNITY_6000_0_OR_NEWER
                 case "capture":
                 {
                     SceneCapture capture = s_sceneCapture;
                     if (!capture.Complete && EditorApplication.timeSinceStartup < capture.Deadline) return;
+                    if (capture.FirstElement < 0)
+                        MeasureScene(job, screen, locale, Screen.width, Screen.height);
                     if (!capture.Complete)
                         throw new CliException("Timed out waiting for the final Game frame. Open Unity's Game view and retry.");
                     if (capture.Frame == null)
@@ -610,42 +566,87 @@ namespace Studio.AgentBridge
             }
         }
 
+        static void MeasureScene(CliJobContext job, string screen, string locale, int width, int height)
+        {
+            var elements = (JArray)job.State["elements"];
+            string res = width + "x" + height;
+            var corners = new Vector3[4];
+            foreach (Component c in TextComponents())
+            {
+                if (elements.Count >= L10nCaptureCommand.MaxElements) break;
+                if (!(c is Behaviour be) || !be.isActiveAndEnabled) continue;
+                string text = L10nCaptureCommand.Prop(c, "text") as string;
+                if (string.IsNullOrEmpty(text)) continue;
+                var rt = c.transform as RectTransform;
+                if (rt == null) continue;
+                Canvas canvas = c.GetComponentInParent<Canvas>();
+                Camera cam = canvas != null && canvas.renderMode != RenderMode.ScreenSpaceOverlay ? canvas.worldCamera : null;
+                rt.GetWorldCorners(corners);
+                Vector2 a = RectTransformUtility.WorldToScreenPoint(cam, corners[0]);
+                Vector2 b = RectTransformUtility.WorldToScreenPoint(cam, corners[2]);
+                float sx = Mathf.Abs(b.x - a.x), sy = Mathf.Abs(b.y - a.y);
+                float lw = Mathf.Max(1f, rt.rect.width), lh = Mathf.Max(1f, rt.rect.height);
+                float kx = sx / lw, ky = sy / lh;
+                bool isTmp = c.GetType().FullName != "UnityEngine.UI.Text";
+                float pw = Convert.ToSingle(L10nCaptureCommand.Prop(c, "preferredWidth") ?? 0f);
+                float ph = Convert.ToSingle(L10nCaptureCommand.Prop(c, "preferredHeight") ?? 0f);
+                bool wrap = isTmp ? TmpWraps(c) : Equals(L10nCaptureCommand.Prop(c, "horizontalOverflow")?.ToString(), "Wrap");
+                object font = L10nCaptureCommand.Prop(c, "font");
+                bool overflowing = isTmp && L10nCaptureCommand.Prop(c, "isTextOverflowing") is bool ov && ov;
+                string overflowMode = isTmp ? L10nCaptureCommand.Prop(c, "overflowMode")?.ToString() : null;
+                var e = new JObject
+                {
+                    ["screen"] = screen,
+                    ["locale"] = locale,
+                    ["resolution"] = res,
+                    ["element"] = c.GetType().Name + "#" + HierarchyPath(c.transform),
+                    ["text"] = text,
+                    ["rect"] = new JArray(Math.Round(Mathf.Min(a.x, b.x), 1), Math.Round(height - Mathf.Max(a.y, b.y), 1), Math.Round(sx, 1), Math.Round(sy, 1)),
+                    ["content"] = new JArray(Math.Round(sx, 1), Math.Round(sy, 1)),
+                    ["preferred"] = new JArray(Math.Round(pw * kx, 1), Math.Round(ph * ky, 1)),
+                    ["wrap"] = wrap,
+                    ["elided"] = overflowing && overflowMode == "Ellipsis",
+                    ["font"] = font is UnityEngine.Object fo && fo != null ? fo.name : "",
+                    ["missing"] = L10nCaptureCommand.MissingGlyphs(font, text),
+                };
+                if (isTmp) e["rtlSupport"] = L10nCaptureCommand.Prop(c, "isRightToLeftText") is bool rtl && rtl;
+                if (s_sceneSources != null && s_sceneSources.TryGetValue(c, out string src)) e["sourceText"] = src;
+                elements.Add(e);
+            }
+        }
+
         static Dictionary<Component, string> s_sceneSources;
 
 #if UNITY_6000_0_OR_NEWER
         sealed class SceneCapture
         {
-            public readonly int Width;
-            public readonly int Height;
-            public readonly int FirstElement;
+            public int Width;
+            public int Height;
+            public int FirstElement = -1;
             public readonly double Deadline;
             public Texture2D Frame;
             public string Error;
             public bool Complete;
 
-            public SceneCapture(int width, int height, int firstElement, double deadline)
+            public SceneCapture(double deadline)
             {
-                Width = width;
-                Height = height;
-                FirstElement = firstElement;
                 Deadline = deadline;
             }
         }
 
         static SceneCapture s_sceneCapture;
 
-        static async void CaptureSceneAtEndOfFrame(SceneCapture capture)
+        static async void CaptureSceneAtEndOfFrame(SceneCapture capture, CliJobContext job, string screen, string locale)
         {
             try
             {
                 await Awaitable.EndOfFrameAsync();
                 if (s_sceneCapture != capture || !EditorApplication.isPlaying) return;
-                if (capture.Width <= 0 || capture.Height <= 0 ||
-                    capture.Width != Screen.width || capture.Height != Screen.height)
-                {
-                    capture.Error = "The Game view changed size during capture. Keep the Game view size fixed and retry.";
-                    return;
-                }
+                capture.Width = Screen.width;
+                capture.Height = Screen.height;
+                if (capture.Width <= 0 || capture.Height <= 0) return;
+                capture.FirstElement = ((JArray)job.State["elements"]).Count;
+                MeasureScene(job, screen, locale, capture.Width, capture.Height);
                 capture.Frame = ScreenCapture.CaptureScreenshotAsTexture(1);
             }
             catch (Exception e)
