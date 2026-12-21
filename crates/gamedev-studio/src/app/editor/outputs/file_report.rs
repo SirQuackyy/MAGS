@@ -1,8 +1,9 @@
 //! A file report describes the selected bytes. It never substitutes for
-//! verified review data, starts an associated application, or imports a file.
+//! verified review data or imports a file. An explicit Blender handoff opens a verified copy.
 use super::*;
 use std::fs::{File, Metadata};
 use std::sync::Weak;
+mod blender;
 #[cfg(debug_assertions)]
 pub(super) mod input;
 #[cfg(test)]
@@ -195,6 +196,7 @@ pub(super) struct State {
     pub(super) oversized: Option<u64>,
     owner: Arc<()>,
     checking: bool,
+    blender_open: bool,
     note: &'static str,
 }
 
@@ -213,6 +215,16 @@ fn verify(
     sha: &str,
     active: impl Fn() -> bool,
 ) -> Result<PathBuf> {
+    Ok(verified_snapshot(item, original, bytes, sha, active)?.path)
+}
+
+fn verified_snapshot(
+    item: &Item,
+    original: &Path,
+    bytes: u64,
+    sha: &str,
+    active: impl Fn() -> bool,
+) -> Result<Snapshot> {
     ensure!(
         item.file()? == original && original.symlink_metadata()?.len() == bytes,
         "The file changed"
@@ -228,7 +240,7 @@ fn verify(
                 .is_some_and(|p| !p.chars().any(char::is_control)),
         "Refresh the file report"
     );
-    Ok(fresh.path)
+    Ok(fresh)
 }
 
 fn included_image(item: &Item, data: &Loaded) -> Option<Item> {
@@ -263,6 +275,7 @@ impl Browser {
         item: &Item,
         width: f32,
         local_actions: bool,
+        blender_available: bool,
         cx: &mut Context<StudioApp>,
     ) -> gpui::Stateful<Div> {
         let data = self.loaded.as_ref();
@@ -352,6 +365,18 @@ impl Browser {
                 } else {
                     "Copy file path"
                 };
+                if item.extension() == "blend" {
+                    if self.report.blender_open {
+                        actions = actions.child(label("Review copy open in Blender"));
+                    } else if blender_available {
+                        let check = owner.clone();
+                        actions = actions.child(
+                            tool("output-open-blender", "Open copy in Blender", true)
+                                .tooltip(crate::app::perf::tip("Use Save As in Blender to retain edits"))
+                                .on_click(cx.listener(move |s, _, _, cx| s.open_report_in_blender(&check, cx))),
+                        );
+                    }
+                }
                 let check = owner.clone();
                 actions =
                     actions
@@ -470,5 +495,84 @@ impl StudioApp {
             });
         })
         .detach();
+    }
+}
+
+impl StudioApp {
+    pub(super) fn review_blender(&self) -> Option<&Path> {
+        self.toolchain.as_ref()?.path_of("blender")
+    }
+
+    fn open_report_in_blender(&mut self, owner: &Weak<()>, cx: &mut Context<Self>) {
+        if !self.owns_report(owner) || self.editor.lab.is_some() || cfg!(test) {
+            return;
+        }
+        let Some(executable) = self.review_blender().map(Path::to_path_buf) else {
+            return;
+        };
+        let b = &mut self.editor.outputs;
+        if b.report.checking || b.report.blender_open || b.error.is_some() {
+            return;
+        }
+        let (Some(item), Some(file)) = (b.chosen.clone(), b.loaded.as_ref()) else {
+            return;
+        };
+        if item.extension() != "blend" || file.archive.is_some() {
+            return;
+        }
+        let (path, bytes, sha) = (file.path.clone(), file.bytes, file.sha.clone());
+        b.report.checking = true;
+        b.report.note = "";
+        cx.notify();
+        let ticket = owner.clone();
+        let active = ticket.clone();
+        let copy = cx.background_executor().spawn(async move {
+            blender::ReviewCopy::prepare(&item, &path, bytes, &sha, || active.strong_count() > 0)
+        });
+        cx.spawn(async move |this, cx| {
+            let ready = copy.await;
+            let process = this.update(cx, |s, cx| {
+                if !s.editor.outputs.report.owns(&ticket) {
+                    return None;
+                }
+                s.editor.outputs.report.checking = false;
+                cx.notify();
+                if !s.owns_report(&ticket) || s.editor.outputs.error.is_some() || s.review_blender() != Some(executable.as_path()) {
+                    return None;
+                }
+                let b = &mut s.editor.outputs;
+                let Ok(copy) = ready else {
+                    b.report.note = "Unable to make a verified copy. Refresh and review the source.";
+                    return None;
+                };
+                let runtime = &s.backend.rt;
+                let _entered = runtime.enter();
+                match copy.command(&executable).spawn() {
+                    Ok(mut child) => {
+                        b.report.blender_open = true;
+                        b.report.note = "Use Save As in Blender to retain edits.";
+                        Some(runtime.spawn(async move {
+                            let result = child.wait().await.is_ok_and(|status| status.success());
+                            drop(copy);
+                            result
+                        }))
+                    }
+                    Err(_) => {
+                        b.report.note = "Could not open the Blender review copy.";
+                        None
+                    }
+                }
+            });
+            let Ok(Some(process)) = process else { return };
+            let success = process.await.unwrap_or(false);
+            let _ = this.update(cx, |s, cx| {
+                let report = &mut s.editor.outputs.report;
+                if report.owns(&ticket) {
+                    report.blender_open = false;
+                    report.note = if success { "" } else { "Blender could not finish the review copy." };
+                    cx.notify();
+                }
+            });
+        }).detach();
     }
 }

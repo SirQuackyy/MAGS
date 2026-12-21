@@ -234,3 +234,25 @@ fn level_map_uses_the_verified_snapshot_beyond_the_generic_json_budget() {
     assert!(data.level.is_none());
     assert!(data.text.unwrap().contains("1 MiB preview limit"));
 }
+
+#[test]
+fn blender_preview_opens_a_verified_copy_with_automatic_scripts_disabled() -> Result<()> {
+    let (_fixture, item) = fixture("Assets/Lantern.blend", b"BLENDER-v301");
+    let original = item.file()?;
+    let source = read(&item, || true, LIMIT_MIB, false)?;
+    let review = blender::ReviewCopy::prepare(&item, &original, source.bytes, &source.sha, || true)?;
+    let command = review.command(Path::new("/example/Blender"));
+    let mut args = command.as_std().get_args();
+    assert_eq!(args.next(), Some(std::ffi::OsStr::new("--factory-startup")));
+    assert_eq!(args.next(), Some(std::ffi::OsStr::new("--disable-autoexec")));
+    let copy = PathBuf::from(args.next().unwrap());
+    assert!(args.next().is_none());
+    assert_ne!(copy, original);
+    assert_eq!(fs::read(&copy)?, b"BLENDER-v301");
+    fs::write(&original, b"BLENDER-v300")?;
+    assert!(blender::ReviewCopy::prepare(&item, &original, source.bytes, &source.sha, || true).is_err());
+    assert_eq!(fs::read(&copy)?, b"BLENDER-v301");
+    drop(review);
+    assert!(!copy.exists());
+    Ok(())
+}

@@ -2156,6 +2156,7 @@ impl StudioApp {
         let unobstructed = self.editor_unobstructed();
         let show_motion_ruler = self.editor.enabled;
         let unity_key_action = motion::unity_key_action(self, &self.editor.outputs, &scope, cx);
+        let blender_available = self.review_blender().is_some();
         let b = &mut self.editor.outputs;
         let inspect_enabled = unobstructed && b.pending.is_none() && !b.confirm;
         let left = if width < 970. { 166. } else { 216. };
@@ -3091,7 +3092,13 @@ impl StudioApp {
                 .child(text.clone())
                 .into_any_element()
         } else if let Some(item) = entry.filter(|_| !thumbnail && b.show_file_report()) {
-            b.file_report(item, w, self.editor.lab.is_none() && !cfg!(test), cx)
+            b.file_report(
+                item,
+                w,
+                self.editor.lab.is_none() && !cfg!(test),
+                blender_available,
+                cx,
+            )
                 .into_any_element()
         } else {
             let error = b.error.as_deref().filter(|_| !thumbnail && !b.loading && !b.scan);
