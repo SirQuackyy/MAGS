@@ -157,7 +157,7 @@ Start from source asset, prompt or variant. Keep matched variant viewer and sour
 | `extmodels_search` | Orbit or listed image with license and attribution → import selected model |
 | `image_generate` | Zoomable image variants, channels and provenance → Stage |
 | `import_fix` | Importer value diff and guarded restore with an attached Editor receipt → Project Review |
-| `mesh_budget_and_rig_auditor` | Saved Workflow verdict and measured limits, plus signed Mac Current/Proposed model budget comparison. Verify native saved-report navigation, UV and joint-selection overlays → export or repair. [P403](ledger.md#compare-source-model-budgets-beside-scene-before-approval--p403) · [P404](ledger.md#show-the-saved-model-audit-in-workflow--p404) |
+| `mesh_budget_and_rig_auditor` | Signed Mac navigation to saved Workflow verdicts and measured limits, plus Current/Proposed model budget comparison. UV and joint-selection overlays → export or repair remain open. [P403](ledger.md#compare-source-model-budgets-beside-scene-before-approval--p403) · [P404](ledger.md#show-the-saved-model-audit-in-workflow--p404) |
 | `model_from_image` | Reference next to orbitable result with scale and materials → model postprocess or Stage |
 | `model_postprocess` | Before/after mesh, topology counts and UV checker → Stage |
 | `style_bible_checker` | Reference palette or style rules beside flagged features → annotation or revision |
