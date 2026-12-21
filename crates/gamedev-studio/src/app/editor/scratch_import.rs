@@ -151,7 +151,15 @@ async fn import_asset(
     let mut args = json!({
         "token": token, "path": relative, "sha256": sha256, "resources": hashes,
     });
-    let flags = ["-magsForgeScratch", &token, "-job-worker-count", "2"];
+    // A disposable import runs offline. On the target Editor, a blocked
+    // Analytics callback can crash shutdown after the import receipt is written.
+    let flags = [
+        "-magsForgeScratch",
+        &token,
+        "-job-worker-count",
+        "2",
+        "-disableUnityAnalytics",
+    ];
     let response = if capture_mips {
         args["mipPreview"] = true.into();
         bridge
