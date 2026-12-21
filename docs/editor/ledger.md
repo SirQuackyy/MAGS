@@ -4569,3 +4569,13 @@ Product `1f9a0ad84defa928a21f6e81e6d4f8d2d31216e8` disables Unity Analytics star
 - The signed restart replay opened the same retained result and displayed both bound textures without a second import. The first driver stopped at a stale test-helper identity, and the next capture clipped the texture rows after both imports recorded a valid result. The replay corrected the identity check and scrolled the Inspector to show the retained measurements.
 - All 1,176 locked desktop release tests and 396 GPUI paint checks across both shells passed. The signed payload was built on `942709fdcb2df6d23bb3acddbae036fdcb392725` with source diff SHA-256 `b4a4af40f4d9b756f44f2a19878d34048068f58ad4f60ce0fbc9dcc0230073a9`.
 - Evidence in `pass100/unity-scratch-offline-p410/native/{verified.json,reopened.json,reopened.png,payload.json,all-desktop.log,paint.log,reopen.log}`. Separate local Unity batch proofs are in `pass100/unity-scratch-offline-p410/flag-disable-analytics-{current,proposed}.json`. This covers the actual batch importer and native Review in a local disposable fixture. Attached play mode, cloud and physical devices remain separate. Coverage remains 133 of 175 groups.
+
+### Read a saved Setup diagnostic from Workflow beside Scene · P411
+
+Product `4aa841f42618bb46ecb31cb065eec8cf95bc2b3c` shows the four recorded Doctor Quick outcomes with fixed guidance for warnings and failures. The card accepts a complete managed result for an allowed role and exactly one status per known check. It excludes the diagnostic's raw detail from the card. The existing safe Fields and JSON views remain available.
+
+- The local role tool ran with Codex offline in a disposable project. Orchestrator, Unity Systems and QA Telemetry returned checks, and 3D Modeling was denied. The fixture was uninitialized, its bridge was inactive, Git and Git LFS passed and the project drive failed the free-space check.
+- All 1,178 locked release desktop tests and 396 GPUI paints in both shells passed. Coverage remains 133 of 175 groups.
+
+- In a signed Mac candidate, actual pointer input opened the recorded diagnostic from a disposable Workflow assembled from the exact local Unity Systems result. The same dock kept the labeled offline Scene visible. Open tool launched both the Setup destination and the Doctor Quick inputs. The 583 source files, Git head, reviewed data, events and usage records matched. This exercised saved navigation with Codex offline.
+- Evidence in `pass100/saved-readiness-p411/{direct.json,payload.json,verified.json,all-desktop.log,paint.log,native-run.log,readiness.png,setup.png}`. Continue with archived starter-kit checks and other Setup actions.

@@ -712,7 +712,7 @@ Start from selected project or starter kit. Keep readiness checks and proposed f
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
-| `doctor_quick` | Health and capabilities with isolated actionable diagnostics → open settings section |
+| `doctor_quick` | Saved project, bridge, Git/LFS and disk outcomes with follow-through guidance → Setup and Doctor Quick inputs. Signed Mac and separate local role calls verified in [P411](ledger.md#read-a-saved-setup-diagnostic-from-workflow-beside-scene--p411). |
 | `system_kits_list` | Supported kit versions, needs and sources → inspect kit |
 | `unity_setup_project` | Project creation plan with Unity version and output path → review creation |
 | `unity_starter_kit_install` | Starter kit manifest and detected target collisions → review install |
