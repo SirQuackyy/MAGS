@@ -423,7 +423,6 @@ private struct AgentConfirmation: View {
                 issue=account.title(problem.project)+" · "+problem.message
             }
         } catch Issue.busy {issue="Pause is queued. Waiting for a desktop receipt. Check again before starting."}
-          catch Issue.busy {issue="Pause is queued. Waiting for a desktop receipt. Check again before starting."}
           catch Issue.conflict {issue="A workflow changed on the desktop. Check again before pausing it."}
           catch {issue="Pause wasn’t confirmed for every workflow. Nothing new was sent. Refresh to check which ones paused."}
     }

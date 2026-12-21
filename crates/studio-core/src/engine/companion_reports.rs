@@ -130,11 +130,13 @@ impl Studio {
         let root = &self.paths.root;
         let db = &self.db;
         let summary = |v: Result<Value>, max| bounded(v.unwrap_or(Value::Null), max);
+        let mut project = self.companion_merge_project();
+        project["agentCheckpoints"] = summary(checkpoints::report(self), 32000);
         json!({"v":1,
             "usage":summary(usage_rows(db),560000),"performance":summary(performance(db),320000),
             "crashes":summary(crash_reports(db),250000),"jam":summary(jam_report(db),12000),
             "sessions":summary(sessions(root),64000),"release":bounded(checklist(root,db),48000),
-            "project":self.companion_merge_project()
+            "project":project
         })
     }
 }
