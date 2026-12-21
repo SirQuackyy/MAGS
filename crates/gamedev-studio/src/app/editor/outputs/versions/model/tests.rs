@@ -59,7 +59,7 @@ fn lab(uri: &str) -> Lab {
 
 impl Lab {
     fn media(&self) -> Media {
-        Media::prepare(&self.item, &self.rows[0], &self.rows, &|| true)
+        Media::prepare(&self.item, &self.rows[0], &self.rows, &Default::default(), &|| true)
     }
 }
 
@@ -139,7 +139,7 @@ fn incomplete_duplicate_moved_or_untrusted_manifests_have_no_preview() {
 #[test]
 fn reject_over_budget_pointer_and_cancellation_without_opening_the_other_side() {
     let mut l = lab("arch%20data.bin");
-    assert!(prepare(&l.item, &l.rows[0], &l.rows, &|| false).is_err());
+    assert!(prepare(&l.item, &l.rows[0], &l.rows, &Default::default(), &|| false).is_err());
     l.rows[1].proposed.bytes = LIMIT;
     assert!(l.media().proposed().is_none());
     let file = l.item.root.join("Staged/arch data.bin");
@@ -162,4 +162,34 @@ fn symlink_to_matching_bytes_cannot_replace_a_manifest_entry() {
     fs::rename(&file, &alt).unwrap();
     std::os::unix::fs::symlink(&alt, &file).unwrap();
     assert!(l.media().proposed().is_none());
+}
+
+
+#[test]
+fn renamed_current_resource_uses_only_the_verified_current_copy() {
+    let mut l = lab("arch%20data.bin");
+    let old_name = "old mesh.bin";
+    let current_model = l.item.root.join("Assets/arch.gltf");
+    let old_mesh = l.item.root.join("Assets").join(old_name);
+    let renamed = fs::read_to_string(&current_model).unwrap()
+        .replace("arch%20data.bin", "old%20mesh.bin");
+    fs::write(&current_model, &renamed).unwrap();
+    fs::rename(l.item.root.join("Assets/arch data.bin"), &old_mesh).unwrap();
+    let current = l.rows[0].current.as_mut().unwrap();
+    current.bytes = renamed.len() as u64;
+    current.sha256 = studio_core::review::sha256_file(&current_model).unwrap();
+    let mut original = l.rows[1].current.take().unwrap();
+    original.name = old_name.into();
+    let old_links = BTreeMap::from([(old_name.into(), original)]);
+    let compare = || Media::prepare(&l.item, &l.rows[0], &l.rows, &old_links, &|| true);
+    let preview = compare();
+    let pair = preview.pair.as_ref().unwrap();
+    for (current, width) in [(true, 1.), (false, 2.)] {
+        let model = studio_mesh::load_scene(pair.path(current)).unwrap();
+        assert_eq!(model.meshes[0].positions[1][0], width);
+    }
+    assert_eq!(preview.link_label(old_name), Some("Linked by Current"));
+    assert_eq!(preview.link_label("arch data.bin"), Some("Linked by Proposed"));
+    fs::write(&old_mesh, [0; 36]).unwrap();
+    assert!(compare().pair.is_none());
 }

@@ -23,10 +23,11 @@ impl Media {
         item: &Item,
         change: &ImportChange,
         files: &[ImportChange],
+        current_links: &std::collections::BTreeMap<String, IncludedFile>,
         active: &impl Fn() -> bool,
     ) -> Self {
         if matches!(item.extension().as_str(), "gltf" | "glb") {
-            return model::prepare(item, change, files, active).unwrap_or(Self {
+            return model::prepare(item, change, files, current_links, active).unwrap_or(Self {
                 warning: Some("Model preview unavailable. Check the reviewed model and linked files, their hashes and the 128 MiB limit."),
                 ..Default::default()
             });
@@ -82,7 +83,7 @@ impl Media {
             };
             let primary = row(primary);
             let files: Vec<_> = files.into_iter().map(row).collect();
-            return model::prepare(item, &primary, &files, active).map(Some);
+            return model::prepare(item, &primary, &files, &Default::default(), active).map(Some);
         }
 
         let dir = tempfile::Builder::new().prefix("mags-recorded-review-").tempdir()?;

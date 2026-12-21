@@ -1,5 +1,5 @@
-//! Both sides are reconstructed from the reviewed manifest. Never search a
-//! neighbouring folder for a missing buffer or borrow it from the other side.
+//! Both sides use files recorded in the import plan. Current may reference
+//! preview-only entries in the same exact destination folder.
 use super::*;
 use std::collections::BTreeMap;
 
@@ -37,43 +37,39 @@ fn collect(
     item: &Item,
     main: &ImportChange,
     files: &[ImportChange],
-    current: bool,
+    current: Option<&BTreeMap<String, IncludedFile>>,
     folder: &Path,
     remaining: &mut u64,
     active: &impl Fn() -> bool,
 ) -> Result<Side> {
     std::fs::create_dir(folder)?;
     let start = *remaining;
-    let mut materialize = |entry: &ImportChange| -> Result<(PathBuf, IncludedFile)> {
+    let mut materialize = |source: Item, expected: &IncludedFile| -> Result<(PathBuf, IncludedFile)> {
         ensure!(active(), "Selection changed");
-        let (source, expected) = if current {
-            let expected = entry.current.as_ref().context("Missing current resource")?;
-            (
-                Item {
-                    root: item.root.clone(),
-                    rel: entry.destination.clone().into(),
-                    source: "Current",
-                    review: None,
-                    expected_sha: None,
-                },
-                expected,
-            )
-        } else {
-            (item.attachment(&entry.proposed), &entry.proposed)
-        };
-        ensure!(
-            source.name() == expected.name && expected.name == entry.proposed.name,
-            "Changed resource name"
-        );
+        ensure!(source.name() == expected.name, "Changed resource name");
         *remaining = remaining
             .checked_sub(expected.bytes)
             .context("Model comparison exceeds 128 MiB")?;
-        Ok((
-            copy_verified(&source, expected, folder, active)?,
-            expected.clone(),
-        ))
+        Ok((copy_verified(&source, expected, folder, active)?, expected.clone()))
     };
-    let (path, _) = materialize(main)?;
+    let current_item = |destination: PathBuf| Item {
+        root: item.root.clone(),
+        rel: destination,
+        source: "Current",
+        review: None,
+        expected_sha: None,
+    };
+    let input_for = |entry: &ImportChange| -> Result<(Item, IncludedFile)> {
+        if current.is_some() {
+            let expected = entry.current.as_ref().context("Missing current resource")?;
+            ensure!(expected.name == entry.proposed.name, "Changed resource name");
+            Ok((current_item(entry.destination.clone().into()), expected.clone()))
+        } else {
+            Ok((item.attachment(&entry.proposed), entry.proposed.clone()))
+        }
+    };
+    let (source, expected) = input_for(main)?;
+    let (path, _) = materialize(source, &expected)?;
     let mut linked = BTreeMap::new();
     for relative in studio_core::review::resources::gltf_review_resources(&path)? {
         // Import plans currently carry sibling files only. Match the full
@@ -90,9 +86,17 @@ fn collect(
         let mut rows = files
             .iter()
             .filter(|entry| entry.proposed.name == name && Path::new(&entry.destination) == target);
-        let row = rows.next().context("Missing reviewed resource")?;
+        let row = rows.next();
         ensure!(rows.next().is_none(), "Ambiguous reviewed resource");
-        let (_, identity) = materialize(row)?;
+        let (_, identity) = if let Some(row) = row {
+            let (source, expected) = input_for(row)?;
+            materialize(source, &expected)?
+        } else {
+            let original = current
+                .and_then(|links| links.get(name))
+                .context("Missing reviewed resource")?;
+            materialize(current_item(target), original)?
+        };
         linked.insert(name.to_owned(), identity);
     }
     ensure!(active(), "Selection changed");
@@ -107,6 +111,7 @@ pub(super) fn prepare(
     item: &Item,
     main: &ImportChange,
     files: &[ImportChange],
+    current_links: &BTreeMap<String, IncludedFile>,
     active: &impl Fn() -> bool,
 ) -> Result<Media> {
     ensure!(
@@ -121,7 +126,7 @@ pub(super) fn prepare(
         item,
         main,
         files,
-        false,
+        None,
         &dir.path().join("proposed"),
         &mut remaining,
         active,
@@ -135,7 +140,7 @@ pub(super) fn prepare(
             item,
             main,
             files,
-            true,
+            Some(current_links),
             &dir.path().join("current"),
             &mut remaining,
             active,
@@ -177,7 +182,7 @@ pub(super) fn prepare(
             Err(_) => {
                 ensure!(active(), "Selection changed");
                 warning = Some(
-                    "Current model unavailable. A/B requires both models and all linked files in the reviewed set within 128 MiB.",
+                    "Current model unavailable. A/B requires both models and all recorded linked files within 128 MiB.",
                 );
             }
         }

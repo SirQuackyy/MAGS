@@ -6,6 +6,8 @@ use super::*;
 pub struct ImportPlan {
     pub files: Vec<ImportChange>,
     pub recovery: Option<Recovery>,
+    // Read-only resources referenced by the Current model and absent from the submission.
+    current_model_links: std::collections::BTreeMap<String, IncludedFile>,
     id: i64,
     revision: i64,
     worktree: PathBuf,
@@ -52,6 +54,10 @@ impl ImportPlan {
         }
     }
 
+    pub fn current_model_links(&self) -> &std::collections::BTreeMap<String, IncludedFile> {
+        &self.current_model_links
+    }
+
     pub fn base(&self) -> Option<(&str, &str)> {
         self.base
             .as_ref()
@@ -78,7 +84,7 @@ impl ImportChange {
     }
 }
 
-fn current_file(root: &Path, relative: &str, name: &str) -> Result<Option<IncludedFile>> {
+fn current_path(root: &Path, relative: &str) -> Result<Option<(PathBuf, u64)>> {
     let (dest, normalized) = resolve_in_root(root, relative)?;
     anyhow::ensure!(
         normalized == relative && relative.starts_with("Assets/"),
@@ -90,11 +96,7 @@ fn current_file(root: &Path, relative: &str, name: &str) -> Result<Option<Includ
         match path.symlink_metadata() {
             Ok(meta) if meta.is_symlink() => bail!("Linked import destination"),
             Ok(meta) if path == dest && meta.is_file() => {
-                return Ok(Some(IncludedFile {
-                    name: name.to_owned(),
-                    bytes: meta.len(),
-                    sha256: sha256_file(&path)?,
-                }));
+                return Ok(Some((path, meta.len())));
             }
             Ok(meta) if meta.is_dir() && path != dest => {}
             Ok(_) => bail!("Invalid import destination"),
@@ -103,6 +105,64 @@ fn current_file(root: &Path, relative: &str, name: &str) -> Result<Option<Includ
         }
     }
     bail!("Invalid import target")
+}
+
+fn current_file(root: &Path, relative: &str, name: &str) -> Result<Option<IncludedFile>> {
+    let Some((path, bytes)) = current_path(root, relative)? else { return Ok(None) };
+    Ok(Some(IncludedFile {
+        name: name.to_owned(),
+        bytes,
+        sha256: sha256_file(&path)?,
+    }))
+}
+
+/// Record paths named by Current, independently of the files the importer
+/// will touch. A missing or unsupported preview leaves the old import flow
+/// available. A recorded preview dependency takes part in the plan equality
+/// check when the user accepts, but never becomes an import operation.
+fn current_model_links(
+    root: &Path,
+    primary: &ImportChange,
+    files: &[ImportChange],
+) -> Result<std::collections::BTreeMap<String, IncludedFile>> {
+    use std::io::Read;
+
+    let mut links = std::collections::BTreeMap::new();
+    let Some(current) = &primary.current else { return Ok(links) };
+    let mut remaining = (128_u64 * 1024 * 1024).checked_sub(current.bytes)
+        .context("Current model is too large")?;
+    let (model, length) = current_path(root, &primary.destination)?.context("Current model missing")?;
+    anyhow::ensure!(length == current.bytes, "Current model changed");
+    let names = resources::submission_siblings(&model)?;
+    let folder = primary.destination.rsplit_once('/').context("Invalid destination")?.0;
+    for name in names {
+        let destination = format!("{folder}/{name}");
+        if files.iter().any(|file| file.destination == destination) {
+            continue;
+        }
+        anyhow::ensure!(
+            files.iter().all(|file| !file.destination.eq_ignore_ascii_case(&destination)),
+            "Ambiguous current resource name"
+        );
+        let (path, bytes) = current_path(root, &destination)?.context("Current resource missing")?;
+        remaining = remaining.checked_sub(bytes).context("Current model resources exceed 128 MiB")?;
+        let mut input = std::fs::File::open(path)?.take(bytes + 1);
+        let mut digest = sha2::Sha256::new();
+        let mut buf = [0; 65536];
+        let mut read = 0u64;
+        loop {
+            let count = input.read(&mut buf)?;
+            if count == 0 {
+                break;
+            }
+            read += count as u64;
+            digest.update(&buf[..count]);
+        }
+        anyhow::ensure!(read == bytes, "Current resource changed");
+        let sha256 = digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+        links.insert(name.clone(), IncludedFile { name, bytes, sha256 });
+    }
+    Ok(links)
 }
 
 pub fn import_plan(item: &ReviewItem) -> Result<ImportPlan> {
@@ -142,8 +202,16 @@ pub fn import_plan(item: &ReviewItem) -> Result<ImportPlan> {
             retained_metadata.insert(path, file.sha256);
         }
     }
+    let current_model_links = if mesh_file(&item.path) && src.extension()
+        .and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("gltf") || ext.eq_ignore_ascii_case("glb"))
+    {
+        current_model_links(&item.worktree, &files[0], &files).unwrap_or_default()
+    } else {
+        Default::default()
+    };
     let mut plan = ImportPlan {
         files,
+        current_model_links,
         retained_metadata,
         recovery: None,
         id: item.id,
@@ -225,6 +293,42 @@ mod tests {
         assert_eq!(fs::read(&retained).unwrap(), b"updated externally");
         plan.files.push(plan.files[side].clone());
         assert_eq!(plan.importer_for(aa), None);
+    }
+
+    #[test]
+    fn a_current_only_resource_is_read_only_and_stales_the_comparison_if_replaced() {
+        let repo = crate::worktree::tests::init_repo();
+        let root = repo.path();
+        let db = Db::open_in_memory().unwrap();
+        let staged = "_Staging/pier/models/lamp.gltf";
+        let proposed = root.join(staged);
+        let current = root.join("Assets/_Project/Art/Models/pier/lamp.gltf");
+        let old_buffer = current.with_file_name("previous.bin");
+        let new_buffer = proposed.with_file_name("updated.bin");
+        for (model, buffer, name) in [
+            (&current, &old_buffer, "previous.bin"),
+            (&proposed, &new_buffer, "updated.bin"),
+        ] {
+            fs::create_dir_all(model.parent().unwrap()).unwrap();
+            fs::write(buffer, [0; 36]).unwrap();
+            fs::write(model, serde_json::json!({
+                "asset": {"version": "2.0"},
+                "buffers": [{"byteLength": 36, "uri": name}]
+            }).to_string()).unwrap();
+        }
+        let id = db.insert_review_item(
+            "pier", Some("lamp"), AssetKind::Model, Role::Modeling3d, root, staged,
+            &serde_json::json!({}), true, "", &[], &sha256_file(&proposed).unwrap(),
+        ).unwrap();
+        let item = db.review_item(id).unwrap().unwrap();
+        let plan = import_plan(&item).unwrap();
+        assert_eq!(plan.current_model_links()["previous.bin"].bytes, 36);
+        assert!(plan.files.iter().all(|file| file.proposed.name != "previous.bin"));
+        fs::write(&old_buffer, [1; 36]).unwrap();
+        assert!(accept_compared(&db, id, &plan).is_err());
+        assert!(proposed.exists() && new_buffer.exists());
+        assert_eq!(db.review_item(id).unwrap().unwrap().status, ReviewStatus::Pending);
+        assert_eq!(fs::read(&old_buffer).unwrap(), [1; 36]);
     }
 
     #[test]

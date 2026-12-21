@@ -42,7 +42,7 @@ impl Comparison {
             .context("Submission changed. Refresh Review.")?;
         let change = &plan.files[selected];
         let mut current = None;
-        let media = versions::Media::prepare(item, change, &plan.files, &active);
+        let media = versions::Media::prepare(item, change, &plan.files, plan.current_model_links(), &active);
         ensure!(active(), "Selection changed");
         if let Some(before) = &change.current {
             // Do not feed imported movies, models or animations to a second
@@ -207,6 +207,13 @@ impl Comparison {
             .children(self.importer());
         if let Some(note) = &self.media.note {
             panel = panel.child(div().text_color(rgb(0x94c9ff)).child(note.clone()));
+        }
+        if self.selected == 0 && self.media.pair.is_some() {
+            panel = panel.children(self.plan.current_model_links().values().filter(|file| {
+                self.media.link_label(&file.name) == Some("Linked by Current")
+            }).map(|file| label(format!(
+                "{} · Current model reference only · {}", file.name, impact::size(u128::from(file.bytes))
+            ))));
         }
         if let Some(why) = self.media.warning {
             panel = panel.child(div().text_color(rgb(WARN)).child(why));
