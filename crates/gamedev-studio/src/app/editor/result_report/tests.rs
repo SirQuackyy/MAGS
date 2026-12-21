@@ -47,6 +47,21 @@ fn starter_kit_summary_is_scoped_to_managed_catalog_results() {
 }
 
 #[test]
+fn jam_schedule_is_scoped_to_the_recorded_jam_tool() {
+    let value = json!({"active": false});
+    let encoded = value.to_string();
+    assert!(local(value).jam_schedule.is_none());
+    assert!(Document::history(&encoded, Some("studio_status"))
+        .unwrap()
+        .jam_schedule
+        .is_none());
+    assert!(Document::history(&encoded, Some("jam_status"))
+        .unwrap()
+        .jam_schedule
+        .is_some());
+}
+
+#[test]
 fn minified_and_nested_results_allow_reaching_the_final_partial_page_and_return() {
     let entries: Vec<_> = (0..43).map(|i| json!({"score":i,"active":i==42})).collect();
     let mut doc = local(json!({"entries":entries}));
