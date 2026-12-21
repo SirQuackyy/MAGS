@@ -360,7 +360,7 @@ Start from search term or project topic. Keep ranked passages and sources in vie
 
 #### Narrative · `narrative`
 
-Open Narrative beside Scene and choose the story by its project-relative path. Browse branches and references from the selected transcript and use Story start to return to the root. The map reads the script. Compare measured French uGUI and TextMeshPro overflow in Localization Visual QA beside Scene, then switch the same report to UI Toolkit. Play Ink story runs the compiled Unity asset in memory and shows the resulting text, tags and choices. Signed macOS input verified both outcomes and restart beside Scene. Find voice takes opens the exact saved recording with its speaker and line text. Signed macOS input scrubbed and looped it beside Scene. Project subtitle typography and runtime cue alignment remain open.
+Open Narrative beside Scene and choose the story by its project-relative path. Browse branches and references from the selected transcript and use Story start to return to the root. The map reads the script. Compare measured French uGUI and TextMeshPro overflow in Localization Visual QA beside Scene, then switch the same report to UI Toolkit. Play Ink story runs the compiled Unity asset in memory and shows the resulting text, tags and choices. Signed macOS input verified both outcomes and restart beside Scene. Find voice takes opens the exact saved recording with its speaker and line text. Signed macOS input scrubbed and looped it beside Scene. The paired Visual QA dock shows Unity’s rendered font and line count for each text component in the exact saved capture. Signed macOS input exercised both uGUI and TextMeshPro beside Scene. Runtime cue alignment remains open.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
@@ -682,7 +682,7 @@ Draft generation prepares an unsaved candidate. The dock shows the exact Markdow
 
 #### Localization · `localization`
 
-Start from string table, locale or screen. Keep language comparison and overflow captures in view. Inspector covers missing entries, RTL and fallback. The signed desktop draft preview compares measured MAGS text wrapping at two widths and three subtitle limits. Smart-string fit depends on runtime values. Unity typography is still open. P291 verified locale selection, flagged-first ordering and previous/next proposal navigation in the signed Mac dock with Scene visible. All saved proposal records and project files were preserved.
+Start from string table, locale or screen. Keep language comparison and overflow captures in view. Inspector covers missing entries, RTL and fallback. The signed desktop draft preview compares measured MAGS text wrapping at two widths and three subtitle limits. Smart-string fit depends on runtime values. P391 captured uGUI and TextMeshPro at the actual Game view size and verified their font and line counts through native selection in the paired dock. See [P391](ledger.md#inspect-the-typography-on-the-captured-subtitle--p391). P291 verified locale selection, flagged-first ordering and previous/next proposal navigation in the signed Mac dock with Scene visible. All saved proposal records and project files were preserved.
 
 | Registered tool | Result preview and handoff to implement or verify |
 |---|---|
