@@ -73,8 +73,11 @@ impl SavedUsage {
                     .child("Token usage · Saved report"),
             )
             .child(format!(
-                "{} recorded tokens across {} threads",
-                tokens.total, self.threads
+                "{} recorded {} across {} {}",
+                tokens.total,
+                if tokens.total == 1 { "token" } else { "tokens" },
+                self.threads,
+                if self.threads == 1 { "thread" } else { "threads" }
             ))
             .child(div().text_color(rgb(MUTED)).child(format!(
                 "Input {} · Cached {} · Output {} · Reasoning {}",
@@ -89,8 +92,11 @@ impl SavedUsage {
                     .min_w_0()
                     .child(div().child(role.display_name()))
                     .child(div().text_color(rgb(MUTED)).child(format!(
-                        "{} tokens · {} threads",
-                        totals.tokens.total, totals.threads
+                        "{} {} · {} {}",
+                        totals.tokens.total,
+                        if totals.tokens.total == 1 { "token" } else { "tokens" },
+                        totals.threads,
+                        if totals.threads == 1 { "thread" } else { "threads" }
                     )))
                     .child(
                         div().w_full().h_1().rounded_full().bg(rgb(0x303744)).child(
