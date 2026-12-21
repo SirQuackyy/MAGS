@@ -67,7 +67,7 @@ namespace Studio.AgentBridge
 #if UNITY_6000_5_OR_NEWER
             string handle = scene.handle.GetRawData().ToString(CultureInfo.InvariantCulture);
 #else
-            string handle = scene.handle.ToString(CultureInfo.InvariantCulture);
+            string handle = ((int)scene.handle).ToString(CultureInfo.InvariantCulture);
 #endif
             return Proof("actor", handle + "\0" + Identity(actor.gameObject) + "\0" + Identity(actor));
         }

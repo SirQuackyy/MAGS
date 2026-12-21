@@ -351,7 +351,11 @@ namespace Studio.AgentBridge
                 cam.allowDynamicResolution = false;
                 cam.allowHDR = false;
                 cam.allowMSAA = false;
+                // The temporary scene has no baked occlusion data. Keep the copied camera
+                // independent of the source camera's baked-culling setting while Unity exposes it.
+#pragma warning disable CS0618
                 cam.useOcclusionCulling = false;
+#pragma warning restore CS0618
                 var data = cam.GetUniversalAdditionalCameraData();
                 data.renderType = CameraRenderType.Base;
                 data.renderPostProcessing = false;
